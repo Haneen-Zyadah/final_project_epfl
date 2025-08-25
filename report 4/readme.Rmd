@@ -1,0 +1,286 @@
+---
+title: "report 4"
+output:
+  html_document:
+    df_print: paged
+---
+
+
+
+```{r message=FALSE, warning=FALSE}
+library(readxl)
+library(dplyr)
+library(stringr)
+library(tidyr)
+library(ggplot2)
+library(stringr)
+library(infer)
+library(tibble)
+
+
+
+excel_data <- excel_sheets("olympics.xlsx")
+athletes <- read_excel("olympics.xlsx", 1)
+country <- read_excel("olympics.xlsx", 2)
+games <- read_excel("olympics.xlsx", 3)
+medals <- read_excel("olympics.xlsx", 4)
+```
+
+## Part1: Have some athletes competed for different countries over time? 
+```{r message=FALSE, warning=FALSE}
+count_countries <- country %>% 
+  group_by(athlete_id) %>% 
+  summarise(unique_countries = n_distinct(NOC)) %>% 
+  filter(unique_countries > 1)
+
+count_countries
+```
+
+
+## part 2 : Who are the ten athletes that took part in most games?
+
+```{r message=FALSE, warning=FALSE}
+most_games <- country %>% 
+  group_by(athlete_id) %>% 
+  summarise(most = n_distinct(Games)) %>% 
+  arrange(desc(most)) %>% 
+  head(10)
+
+most_games
+```
+
+## part 3 : What athlete(s) kept a Gold medal for the longest time?
+
+```{r message=FALSE, warning=FALSE}
+gold_medal <- medals %>% 
+  filter(Medal == "Gold") %>% 
+  group_by(Event) %>% 
+  mutate(Year = as.numeric(str_extract(Games, "\\d+"))) %>% 
+  arrange(Year) %>% 
+  mutate(game_id = row_number()) %>% 
+  ungroup() %>% 
+  group_by(athlete_id, Event) %>% 
+  mutate(
+    streak_b = (game_id - lag(game_id)) != 1 ,
+    streak_b = replace_na(streak_b),
+    streak_id = cumsum(streak_b)) %>% 
+  ungroup() %>% 
+  group_by(athlete_id, Event, streak_id) %>% 
+  summarise(count_streak = n()) %>% 
+  ungroup() %>% 
+  group_by(athlete_id, Event) %>% 
+  summarise(max_count = max(count_streak)) %>% arrange(desc(max_count))
+  
+
+
+  
+
+gold_medal
+```
+
+## part 4 : What country(ies) kept a Gold medal for the longest time? 
+
+```{r message=FALSE, warning=FALSE}
+athletes_combine_medal <- athletes %>% 
+  left_join(medals, by = c("ID" = "athlete_id"))
+
+athletes_combine_medal_game <- athletes_combine_medal %>% 
+  left_join(games, by = c("Games"))
+
+medal_per_country <- athletes_combine_medal_game %>% 
+  left_join(country, by = c("ID" = "athlete_id" ,"Games" = "Games" ))
+
+
+gold_country <- medal_per_country %>% 
+  group_by(Event) %>% 
+  mutate(Year = as.numeric(str_extract(Games, "\\d+"))) %>% 
+  arrange(Year) %>% 
+  mutate(game_id = row_number()) %>% 
+  ungroup() %>% 
+  group_by(NOC, Event) %>% 
+  mutate(
+    streak_b = (game_id - lag(game_id)) != 1 ,
+    streak_b = replace_na(FALSE),
+    streak_id = cumsum(streak_b)) %>% 
+  ungroup() %>% 
+  group_by(NOC, Event, streak_id) %>% 
+  summarise(count_streak = n()) %>% 
+  ungroup() %>% 
+  group_by(NOC, Event) %>% 
+  summarise(max_count = max(count_streak)) %>% arrange(desc(max_count))
+
+
+gold_country
+```
+
+## Part 5: Who are the ten athletes that competed in the most events (some athletes take part in more than one event during games) ?
+
+```{r message=FALSE, warning=FALSE}
+most_events <- medals %>% 
+  group_by(athlete_id) %>% 
+  summarise(most_events = n_distinct(paste(Event, Games))) %>% 
+  arrange(desc(most_events)) %>% 
+  head(10)
+
+most_events
+```
+
+## Part 6 : Create a new table showing the number of medals per country (rows) and per year (column). Keep only the 15 countries with the most medals overall.
+
+```{r message=FALSE, warning=FALSE}
+all_data <- medal_per_country %>% 
+  filter(!is.na(Medal)) %>% 
+  group_by(NOC, Year) %>% 
+  summarise(medal_count = n())
+
+wider_data <- all_data %>% 
+  pivot_wider(
+    names_from = Year ,   
+    values_from = medal_count,      
+    values_fill = 0         
+  ) %>% 
+   mutate(Total = rowSums(across(where(is.numeric)))) %>% arrange(desc(Total)) %>% 
+  head(15)
+
+wider_data
+```
+
+## Part 7: First, create a horizontal barchart listing for each of the fifteen countries the percentage of medals won out of all medals competed for by that country.
+
+```{r message=FALSE, warning=FALSE}
+top_countries <- medal_per_country %>% 
+  group_by(NOC)  %>% 
+  summarise(total_competetd = n(),
+            medal_won = sum(!is.na(Medal))) %>% 
+       mutate( precentage = medal_won / total_competetd *100) %>% arrange(desc(precentage))
+
+
+top_15 <- wider_data %>% 
+  select(NOC) %>% 
+  left_join(top_countries, by = "NOC")
+
+
+
+ggplot(top_15, aes(x = reorder(NOC, precentage), y = precentage)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(
+    title = "Percentage of Medals Won by Top 15 Countries",
+    x = "Country (NOC)",
+    y = "Percentage of Medals"
+  ) +
+  theme_minimal()
+```
+
+there is a relationship between country and probability of winning a medal, but it’s not linear: Bigger countries → more medals in total, but lower efficiency. Smaller/specialized countries → fewer medals in total, but higher efficiency. So whether a country wins more medals depends on two factors: How many events they enter (breadth). How good their athletes are at winning those events (efficiency).
+
+Run a Chi Square test to test the null-hypothesis: “There is no relationship between country and whether they win a medal or not”
+
+```{r message=FALSE, warning=FALSE}
+ medal_per_country %>% 
+  mutate(medal_status = ifelse(is.na(Medal), "No Medal", "Medal")) %>% 
+  chisq_test(medal_status ~ NOC )
+```
+
+Interpretation: Looking at the bar chart, we observed that some countries (like USA, USSR, Germany) had noticeably higher percentages of wins compared to others.
+
+The p-value is far smaller than 0.05, so we reject the null hypothesis (H₀).
+
+This means there is a significant relationship between a country and whether it wins a medal.
+
+The chi-square result confirms this observation statistically: countries with stronger historical performance do indeed win medals at a significantly higher rate.
+
+conclusion
+
+There is strong evidence that the probability of winning a medal depends on the country. This matches the pattern seen in the bar chart, where dominant countries consistently have higher win percentages than others.
+
+## Create a scatterplot showing the average height and weight of competitors per sport (one dot per sport). Add labels with the sport names for:
+
+```{r message=FALSE, warning=FALSE}
+sports_tbl <- athletes %>% 
+  left_join(medals, by = c("ID" = "athlete_id")) %>% 
+  filter(Height != "", Weight != "")
+  
+mean_tbl <- sports_tbl %>% 
+  mutate(
+    Height = as.numeric(Height),
+    Weight = as.numeric(Weight),
+    BMI = Weight / ((Height/100)^2)
+  ) %>% 
+  group_by(Sport) %>% 
+  summarise(
+    mean_height = mean(Height, na.rm = TRUE),
+    mean_weight = mean(Weight, na.rm = TRUE),
+    mean_bmi    = mean(BMI, na.rm = TRUE)
+  )
+
+
+
+  
+  
+largest_height <- mean_tbl %>% slice_max(mean_height, n = 1)
+smallest_height <- mean_tbl %>% slice_min(mean_height, n = 1)
+largest_weight <- mean_tbl %>% slice_max(mean_weight, n = 1)
+smallest_weight <- mean_tbl %>% slice_min(mean_weight, n = 1)
+
+
+largest_bmi    <- mean_tbl %>% slice_max(mean_bmi, n = 1)
+smallest_bmi   <- mean_tbl %>% slice_min(mean_bmi, n = 1)
+
+all_tbl <- bind_rows(
+  largest_height, 
+smallest_height,
+largest_weight ,
+smallest_weight,
+largest_bmi,
+smallest_bmi
+)
+
+ggplot(mean_tbl, aes(x = mean_height, y = mean_weight)) +
+  geom_point(alpha = 0.7) +
+  geom_point(data = all_tbl, color = "red", size = 3) +
+  geom_text(
+    data = all_tbl,
+    aes(label = Sport),
+    vjust = -0.5,   
+    hjust = 0.5,
+    color = "red",
+    size = 3
+  )  +
+  labs(
+    title = "Average Height vs Weight by Sport",
+    x = "Average Height (cm)",
+    y = "Average Weight (kg)"
+  ) +
+  theme_minimal()
+```
+## part 9 :Create a line plot showing the number of medals given by year (one line for Gold, one line for Silver and one line for Bronze). Does it change over time? Use facet to separate the medals at Summer games and Winter games.
+
+```{r message=FALSE, warning=FALSE}
+medals_clean <- medals %>% 
+  filter(Medal != "") %>% 
+  mutate(Year = as.numeric(str_extract(Games, "\\d+")))
+  
+
+medals_clean <- medals_clean %>%
+  mutate(
+    Season = ifelse(grepl("Summer", Games), "Summer", "Winter")
+  )
+  
+
+medal_per_year <- medals_clean %>% 
+  group_by(Season, Medal, Year) %>% 
+  summarise(count_medal = n())
+
+ggplot(medal_per_year, aes(x = Year, y = count_medal, color = Medal)) +
+  geom_line(size = 1) +
+  facet_wrap(~Season, scales = "free") +
+  labs(
+    title = "Number of Medals Awarded Over Time",
+    x = "Year",
+    y = "Number of Medals",
+    color = "Medal Type"
+  ) +
+  theme_minimal()
+```
+

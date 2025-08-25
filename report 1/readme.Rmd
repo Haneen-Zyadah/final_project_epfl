@@ -1,0 +1,328 @@
+---
+title: "Report 1"
+output:
+  html_document:
+    df_print: paged
+---
+
+## Part 1: scraping the data from {rvest}
+
+```{r message=FALSE, warning=FALSE}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(rvest)
+library(knitr)
+library(infer)
+library(httr)
+library(jsonlite)
+library(ggmap)
+url <- "https://epfl-exts.github.io/rental-scrape/"
+page <- read_html(url)
+
+listings <- page %>% html_nodes(".col-sm") %>% html_text(trim = TRUE)
+
+addresses <- page %>% html_nodes(".col-sm .address") %>% html_text(trim = TRUE)
+
+df <- tibble(
+  location = addresses
+)
+
+listings_tbl <- tibble(raw = listings)
+rentals <- listings_tbl %>%
+  mutate(
+    object_type    = str_extract(raw, "^(Apartment|Single house|Roof flat)"),
+    rooms          = str_extract(raw, "\\d+(\\.\\d+)? Rooms"),
+    price          = str_extract(raw, "\\d{3,5}"),
+    currency       = if_else(str_detect(raw, "CHF"), "CHF", "Price on request"),
+    living_space   = str_extract(raw, "(?<=Living space: )\\d+"),
+    floor          = str_extract(raw, "(?<=Floor: )\\d+"),
+    usable_surface = str_extract(raw, "(?<=Usable surface: )\\d+"),
+    availability   = str_extract(raw, "(?<=Availability: ).*")
+  ) %>%
+  select(price, currency, object_type, rooms, living_space, floor, availability, usable_surface) %>%
+  mutate(
+    price          = as.numeric(price),
+    rooms          = str_remove(rooms, " Rooms"),
+    rooms          = as.numeric(rooms),
+    living_space   = as.numeric(living_space),
+    floor          = as.numeric(floor),
+    usable_surface = as.numeric(usable_surface)
+  )
+
+final_rentals <- bind_cols(df, rentals)
+```
+
+
+## Part 2 : scatterplot showing how price evolves with living space of a flat.
+
+
+```{r}
+rentals_clean <- final_rentals %>%
+  filter(!is.na(price), !is.na(living_space))
+
+ggplot(rentals_clean, aes(x = living_space, y = price)) +
+  geom_point(color = "steelblue", alpha = 0.7) +
+  labs(
+    title = "Price vs Living Space of Flats",
+    x = "Living Space (m²)",
+    y = "Price (CHF)"
+  ) +
+  theme_minimal()
+
+```
+
+
+
+## Part 3 : bar plot showing the number of properties by postcode
+
+```{r}
+rentals_by_postcode <- final_rentals %>% 
+  mutate(postcode = str_extract(location, "\\b\\d{4}\\b")) %>% 
+  count(postcode, name = "n")
+
+
+ggplot(rentals_by_postcode, aes( x = reorder(postcode, -n),
+                                 y = n)) +
+  geom_col(fill = "steelblue") +
+  labs(
+    title = "Number of Properties by Postcode",
+    x = "Postcode",
+    y = "Number of Properties"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1)
+  )
+
+```
+
+
+
+
+
+## Part 4: scatterplot, showing how price evolves with living space of the flat by postcode and by floor
+
+
+```{r warning=FALSE}
+
+final_rentals <- final_rentals %>% 
+  mutate(postcode = str_extract(location, "\\b\\d{4}\\b")) 
+  
+
+ggplot(data = final_rentals %>% filter(as.numeric(floor) %in% 1:6),
+       aes(x = living_space, y = price, color = postcode)) +
+  geom_point(alpha = 0.7, size = 2) +
+  facet_wrap(~ floor, ncol = 3) +   
+  labs(
+    title = "Price of flats over living space",
+    subtitle = "Separated by floor using facets and postcodes using colors",
+    x = "Surface in m²",
+    y = "Price in CHF"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",  
+    strip.text = element_text(size = 12, face = "bold"),
+    plot.title = element_text(size = 16, face = "bold"),
+    plot.subtitle = element_text(size = 12)
+  )
+
+price_summary <- final_rentals %>%
+  group_by(postcode, floor) %>%
+  summarise(mean_price = mean(price, na.rm = TRUE), .groups = "drop")
+
+most_exp <- price_summary %>% slice_max(mean_price, n = 1)
+least_exp <- price_summary %>% slice_min(mean_price, n = 1)
+
+```
+
+
+
+
+The most expensive combination is postcode `r most_exp$postcode` on floor `r most_exp$floor` with a mean of `r round(most_exp$mean_price, 0)` CHF, while the least expensive is 
+postcode `r least_exp$postcode` on floor `r least_exp$floor` 
+with a mean price of `r round(least_exp$mean_price, 0)` CHF.
+
+
+
+
+## Part 5: Address on Demand vs Available
+
+In this section, we investigate whether listings with addresses only available *on demand* differ from those with publicly available addresses.  
+We compare them across three dimensions:  
+
+
+1. **Price** – Are they more expensive or less?  
+
+```{r}
+final_rentals <- final_rentals %>%
+  mutate(address_status = if_else(str_detect(location, "Address on request"),
+                                 "On demand", "Available"))
+
+
+
+#Price
+ggplot(final_rentals, aes(x = address_status, y = price, fill = address_status)) +
+  geom_boxplot() +
+  labs(title = "Price vs Address status")
+
+```
+ On average, properties with hidden (on demand) addresses are more expensive than those with available addresses.
+ 
+ 
+2. **Living space** – Do they tend to be larger or smaller? 
+
+```{r}
+#living_space
+ggplot(final_rentals %>% filter(!is.na(living_space)),
+       aes(x = address_status, y = living_space, fill = address_status)) +
+  geom_boxplot() +
+  labs(title = "Living space vs Address status")
+```
+On average, properties with hidden (on demand) addresses are larger than those with available addresses.
+ 
+ 
+3. **Floor** – Are they usually on higher or lower floors?  
+
+```{r}
+#Floor
+ggplot(final_rentals %>% filter(!is.na(floor)),
+       aes(x = address_status, y = floor, fill = address_status)) +
+  geom_boxplot() +
+  labs(title = "Floor vs Address status")
+
+```
+ On average, properties with hidden (on demand) addresses are found on lower floors compared to those with available addresses.
+
+
+
+
+**Conclusion (Part 5):**  
+This suggests that “on demand” addresses are likely used for more exclusive or high-priced properties, but not necessarily for larger or higher-floor apartments.
+
+
+
+
+
+## Part 6 : Price per square meter (CHF/m²) — On-Demand vs Available Addresses
+
+```{r}
+  
+
+final_rentals_clean <- final_rentals %>% 
+  mutate(price_per_m2 = price / living_space)
+
+
+summary_tbl <- final_rentals_clean %>%
+  group_by(address_status) %>%
+  summarise(
+    n      = n(),
+    median = median(price_per_m2, na.rm = TRUE),
+    mean   = mean(price_per_m2, na.rm = TRUE),
+    sd     = sd(price_per_m2, na.rm = TRUE),
+    min    = min(price_per_m2, na.rm = TRUE),
+    max    = max(price_per_m2, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(across(c(median, mean, sd, min, max), ~round(.x, 1)))
+
+
+```
+From the table, we can see that the median price per square meter is almost the same for both groups (around 33 CHF/m²). This means that, on average, there isn’t a big difference in the typical price.
+
+However, flats with addresses available show much larger variation in prices. Some of them are extremely expensive (up to 2180 CHF/m²), which makes their average higher. On the other hand, flats with addresses “on demand” are more consistent in price, with a smaller range and less variation.
+
+In short: both groups have similar typical prices, but available flats can sometimes be much more expensive because of a few extreme cases.
+
+```{r}
+t_test <- t.test(price_per_m2 ~ address_status, data = final_rentals_clean)
+t_test
+
+```
+
+**Initial impression:**
+Based on the descriptive statistics, both groups of flats appear to have similar median prices per square meter. However, flats with available addresses occasionally reach extremely high values, which increases their average price compared to flats with addresses available on demand.
+
+**After the t-test:**
+The results of the t-test indicate that the difference in average price per square meter between the two groups is not statistically significant (p-value > 0.05).
+
+**Conclusion:**
+Therefore, the initial impression is supported: the two groups do not differ meaningfully in terms of price per square meter. The higher average observed for flats with available addresses is largely driven by a few extreme cases rather than a consistent overall difference.
+
+
+
+
+## Part 7:  price (expressed in CHF).
+```{r}
+t_test_result <- final_rentals_clean %>%
+  t_test(price ~ address_status, order = c("On demand", "Available"))
+t_test_result
+
+
+```
+
+The t-test comparing the mean rental prices (CHF) between flats with addresses “On demand” and those with publicly available addresses shows a statistically significant difference (p < 0.05). Flats with addresses “On demand” are, on average, more expensive than those with available addresses. This confirms that the observed difference in prices is unlikely to be due to random variation and suggests that landlords may choose to withhold addresses for higher-priced properties.
+
+
+
+## Part 8: Convert a subset of 30 addresses to latitude and longitude using an API and plot them on a map
+
+```{r}
+
+final_rentals_valid <- final_rentals %>%
+  filter(!grepl("Address on request", location, ignore.case = TRUE))
+final_rentals_location <- final_rentals_valid %>%
+  select(location) %>%
+  head(30)
+register_stadiamaps(key = "d8f10819-2ec5-46e5-8e8c-1fe0c7099fc7")
+api_data <- "pk.c6c4f95dfd0bf232da9bf0d3dc5e6ce7"
+
+geocode_address <- function(address, key) {
+  tryCatch({
+    Sys.sleep(1)
+    res <- GET("https://us1.locationiq.com/v1/search.php",
+           query = list(
+             key = key,   
+             q = address,       
+             format = "json",
+             limit = 1
+           ),
+           timeout(30)
+           )
+     parsed <- fromJSON(content(res, "text", encoding = "UTF-8"))
+     
+     data.frame(
+  address =address,
+  lat = as.numeric(parsed$lat[1]),
+  lon = as.numeric(parsed$lon[1]),
+  stringsAsFactors = FALSE
+ )
+ 
+  }, error = function(e) {
+    message(paste("Error with address:", address))
+    return(data.frame(address = address, lat = NA, lon = NA))
+  })
+}
+
+geo_results <- do.call(rbind, lapply(final_rentals_location$location, geocode_address, key = api_data))
+
+
+basemap <- get_stadiamap(
+  bbox = c(left = min(geo_results$lon),
+           bottom = min(geo_results$lat),
+           right = max(geo_results$lon),
+           top = max(geo_results$lat)),
+  zoom = 12
+)
+
+ggmap(basemap) +
+  geom_point(data = geo_results, aes(x = lon, y = lat),
+             color = "blue", size = 2) +
+  labs(title = "Rental Locations (Stadia Maps)",
+       x = "Longitude", y = "Latitude")
+
+
+
+```
+

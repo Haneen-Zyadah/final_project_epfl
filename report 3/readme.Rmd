@@ -1,0 +1,163 @@
+---
+title: "Report 3"
+output:
+  html_document:
+    df_print: paged
+---
+## Part 1:
+
+
+```{r message=FALSE, warning=FALSE}
+library(httr) 
+library(jsonlite)
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(infer)
+
+my_api <- "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJkMjQxYjY0Mzk1YmI0MTIxZWFlZDRlNDc1YjNhZGM5MCIsIm5iZiI6MTc1NTY5MDA2NS43NTMsInN1YiI6IjY4YTViNDUxNWIyZDBlYmEwYWJjYjQ2MiIsInNjb3BlcyI6WyJhcGlfcmVhZCJdLCJ2ZXJzaW9uIjoxfQ.SPT_b-9OuDYAescSgm-ZKjp4agjV5ANFpt4ha_RLhqw"
+
+tmdb_get <- function(endpoint, query = list()) {
+  url <- paste0("https://api.themoviedb.org/3/", endpoint)
+  res <- GET(url,
+             add_headers(Authorization = paste("Bearer", my_api)),
+             query = query)
+  stop_for_status(res)
+  fromJSON(content(res, "text"))
+}
+
+
+```
+
+
+**What are the highest grossing dramas from 2010?**
+
+
+
+```{r message=FALSE, warning=FALSE}
+dramas_2010 <- tmdb_get("discover/movie", query = list(
+  with_genres = "18",             
+  primary_release_year = 2010,
+  sort_by = "revenue.desc"
+))
+#View(dramas_2010)
+top_dramas <- dramas_2010$results %>%
+  select(title, release_date, revenue = popularity) %>%
+  head(10)
+
+top_dramas
+
+```
+**Have Will Ferrell and Liam Neeson even been in a movie together?**
+
+```{r message=FALSE, warning=FALSE}
+will <- tmdb_get("search/person", query = list(query = "Will Ferrell"))$results$id[1]
+liam <- tmdb_get("search/person", query = list(query = "Liam Neeson"))$results$id[1]
+
+
+ferrell_neeson_movies <- tmdb_get("discover/movie", query = list(
+  with_cast = paste(will, liam, sep = ",")
+))
+
+ferrell_neeson_movies$results %>% select(title, release_date)
+```
+
+**Can you find kids movies with Tom Cruise in it?**
+
+```{r message=FALSE, warning=FALSE}
+tom <- tmdb_get("search/person", query = list(query = "Tom Cruise"))$results$id[1]
+
+kids_movies_tom <- tmdb_get("discover/movie", query = list(
+  with_cast = tom,
+  with_genres = "10751",   
+  sort_by = "popularity.desc"
+))
+
+kids_movies_tom$results %>% select(title, release_date)
+
+```
+
+
+## Part 2:
+
+```{r message=FALSE, warning=FALSE}
+pixar_search <- tmdb_get("search/company", query = list(query = "Pixar"))
+
+pixar_search$results
+
+
+pixar_id <- pixar_search$results$id[1]  
+pixar_id
+                         
+```
+
+
+## Part 3:
+
+```{r message=FALSE, warning=FALSE}
+
+pixar_movies_desc_rev <- tmdb_get("discover/movie", query = list(
+  query = pixar_id,
+  sort_by = "revenue.desc"))
+as_tibble(pixar_movies_desc_rev$results) %>% 
+  select(id,title)
+
+
+```
+
+
+## part 4:
+
+```{r message=FALSE, warning=FALSE}
+walt_diseny <- tmdb_get("search/company", query = list(query = "Walt Disney Pictures"))
+walt_diseny_id <- walt_diseny$results$id[1] 
+
+pixar_movies_year <- tmdb_get("discover/movie", query = list(
+  with_companies = pixar_id,
+  primary_release_date.gte = "2006-01-01",
+  page = 1
+))
+
+walt_diseny_year <- tmdb_get("discover/movie", query = list(
+  with_companies = walt_diseny_id,
+  primary_release_date.gte = "2006-01-01",
+  page = 1
+))
+
+
+pixar_tbl <- as_tibble(pixar_movies_year$results) %>%
+  select(title, release_date, vote_average, vote_count) %>%
+  mutate(company = "Pixar")
+
+disney_tbl <- as_tibble(walt_diseny_year$results) %>%
+  select(title, release_date, vote_average, vote_count) %>%
+  mutate(company = "Disney")
+
+
+combined_movies <- bind_rows(pixar_tbl, disney_tbl) %>% 
+  filter(vote_count >= 50)
+
+
+ggplot(combined_movies, aes(x = company, y = vote_average, fill = company)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Vote Averages: Pixar vs Walt Disney Pictures (2006)",
+       x = "Company", y = "Average Rating") +
+  theme_minimal()
+
+
+run_t_test <-combined_movies %>% 
+  t_test(formula = vote_average ~ company,
+                     order = c("Pixar", "Disney"),
+          )
+
+run_t_test
+
+
+
+
+```
+
+
+
+
+
